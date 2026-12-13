@@ -29,6 +29,10 @@ class StatsEndpointTest extends TestCase
 
         $this->extension('linkrobins-birdseye');
 
+        // The test cache is file-backed and outlives a run; the stats payload
+        // and throttle counters are cached in it.
+        $this->app()->getContainer()->make(Cache::class)->flush();
+
         $this->prepareDatabase([
             'users' => [
                 $this->normalUser(), // id 2, a plain member
@@ -42,6 +46,27 @@ class StatsEndpointTest extends TestCase
         $response = $this->send($this->request('GET', '/api/birdseye/stats'));
 
         $this->assertEquals(401, $response->getStatusCode());
+    }
+
+    #[Test]
+    public function a_repeat_request_inside_the_window_is_served_from_the_cache(): void
+    {
+        $first = $this->payload();
+
+        $this->seedEvents('US');
+
+        $this->assertSame($first, $this->payload());
+    }
+
+    #[Test]
+    public function the_stats_endpoint_is_throttled_per_address(): void
+    {
+        $last = null;
+        for ($i = 0; $i <= \LinkRobins\Birdseye\Api\StatsThrottle::LIMIT; $i++) {
+            $last = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
+        }
+
+        $this->assertEquals(429, $last->getStatusCode());
     }
 
     #[Test]
