@@ -12,14 +12,16 @@ Everything is computed **on your own server**: pageviews, visitors, bounce rate,
 
 ## What the dashboard shows
 
-- **Traffic.** Visitors, pageviews, bounce rate and average visit length, with a visitors-per-day chart over 7 or 30 days, plus history by month and by year.
+- **Traffic.** Chart daily visitors, pageviews, posts or signups. Choose 7 days, 30 days, the previous calendar month, 6 months, 12 months or a custom interval of up to 366 days. Both dates count. Reports use completed UTC days through yesterday. Today’s activity and the monthly and yearly history appear separately.
 - **Content.** Top pages, top discussions and top tags, and a "Needs a reply" list of discussions viewed this week that have no replies.
 - **Audience.** Referrer sources, devices, and countries as bars, a pie chart or a zoomable full-screen world map.
 - **Community.** Posts, signups (accounts created) and new members (accounts that confirmed their email), and the search terms people use.
 - **Today so far.** A live strip from the buffer that becomes final when the day closes.
-- **Export.** A CSV export of any card or of every card at once.
+- **Export.** Download a CSV for one card or for the whole dashboard. Search page paths to find landing pages outside the top eight and export retained page counts.
 
-It appears on the Birdseye settings page in the admin panel, and in a modal opened from the user menu for groups you grant access.
+**Page coverage.** Birdseye stores the 20 most viewed page paths each day. A path that falls outside that list on some days will have a partial count for the selected period. A missing path may still have received views.
+
+The dashboard appears on the Birdseye settings page in the admin panel, and in a modal opened from the user menu for groups you grant access.
 
 ## Beyond the numbers
 

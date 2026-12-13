@@ -32,12 +32,15 @@ const UNIT_COL: Record<Unit, string> = {
   members: 'col_members',
 };
 
-/** The two header choices, and what the dashboard opens on the first time. */
-const RANGES = ['7d', '30d'] as const;
+/** The date presets, and what the dashboard opens on the first time. */
+const RANGES = ['7d', '30d', 'previous', '6m', '12m'] as const;
+const METRICS = ['visits', 'pageviews', 'posts', 'registrations'] as const;
+type Metric = (typeof METRICS)[number];
+const DAILY_LABELS = { visits: 'visitors_per_day', pageviews: 'pageviews_per_day', posts: 'posts_per_day', registrations: 'signups_per_day' };
 const VIEW_MODES = ['bars', 'pie'] as const;
 type RangeKey = (typeof RANGES)[number];
 type ViewMode = (typeof VIEW_MODES)[number];
-const DEFAULT_RANGE: RangeKey = '30d';
+const DEFAULT_RANGE = '30d';
 const DEFAULT_VIEW_MODE: ViewMode = 'bars';
 
 /** How far the expanded map zooms in. Eight times fit-width is enough to read
@@ -100,7 +103,8 @@ interface RangeBlock {
     posts: number;
     registrations: number;
   };
-  timeseries: { date: string; visits: number; pageviews: number }[];
+  timeseries: (TodayBlock & { date: string })[];
+  allPages: ListRow[];
   pages: ListRow[];
   discussions: ListRow[];
   sources: ListRow[];
@@ -179,7 +183,15 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
   schedulerRunning = false;
   /** Both header choices are sticky — picked once, then restored on every
    *  later visit rather than re-selected each time (d/39605/26). */
-  range: RangeKey = readPref('range', RANGES, DEFAULT_RANGE);
+  selection: RangeKey | 'custom' = readPref('range', RANGES, DEFAULT_RANGE);
+  range: '7d' | '30d' | 'custom' = DEFAULT_RANGE;
+  metric: Metric = readPref('metric', METRICS, 'visits');
+  from = isoDay(Date.now() - 30 * DAY);
+  to = yesterday();
+  appliedDates = '';
+  failed = false;
+  pageQuery = '';
+  pageOffset = 0;
   /** How the categorical breakdown cards render — ranked bars or a pie/donut.
    *  Toggled from the header; applies to every list at once. */
   viewMode: ViewMode = readPref('viewMode', VIEW_MODES, DEFAULT_VIEW_MODE);
@@ -212,31 +224,7 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
 
     const api = app.forum.attribute('apiUrl');
 
-    app
-      .request<StatsPayload>({ method: 'GET', url: `${api}/birdseye/stats` })
-      .then((data) => {
-        this.ranges = data.ranges;
-        this.months = data.months || [];
-        this.years = data.years || [];
-        this.today = data.today;
-        this.unanswered = data.unanswered || [];
-        this.countryLookup = data.country_lookup ?? null;
-        this.countryError = data.country_error ?? null;
-        this.countryCredit = !!data.country_credit;
-        this.syncBehind = data.sync_behind ?? null;
-        this.schedulerRunning = !!data.scheduler_running;
-
-        // A remembered range the payload doesn't carry would render an empty
-        // dashboard forever, with no hint that the stored choice is the
-        // cause. Fall back to the default instead.
-        if (!this.ranges?.[this.range] && this.ranges?.[DEFAULT_RANGE]) {
-          this.range = DEFAULT_RANGE;
-        }
-      })
-      .finally(() => {
-        this.loading = false;
-        m.redraw();
-      });
+    this.loadRange(this.selection);
 
     // Plain fetch, NOT app.request: the response is SVG text, and Flarum's
     // request wrapper treats any non-JSON body as an error (in debug mode it
@@ -253,18 +241,94 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
       });
   }
 
+  async loadRange(choice: RangeKey | 'custom') {
+    this.selection = choice;
+    this.failed = false;
+    const local = choice === '7d' || choice === '30d';
+    if (choice !== 'custom' && !local) {
+      const dates = presetDates(choice);
+      this.from = dates.from;
+      this.to = dates.to;
+    }
+    if (!local && !this.validDates()) return;
+    const key = local ? choice : 'custom';
+    this.loading = true;
+    try {
+      if (!local || !this.ranges?.[key]) {
+        const query = local ? '' : `?from=${this.from}&to=${this.to}`;
+        const data = await app.request<StatsPayload>({ method: 'GET', url: `${app.forum.attribute('apiUrl')}/birdseye/stats${query}` });
+        if (!data.ranges[key]) throw new Error('Missing Birdseye range');
+        this.ranges = data.ranges;
+        this.months = data.months || [];
+        this.years = data.years || [];
+        this.today = data.today;
+        this.unanswered = data.unanswered || [];
+        this.countryLookup = data.country_lookup ?? null;
+        this.countryError = data.country_error ?? null;
+        this.countryCredit = !!data.country_credit;
+        this.syncBehind = data.sync_behind ?? null;
+        this.schedulerRunning = !!data.scheduler_running;
+      }
+      this.range = key;
+      this.appliedDates = local ? '' : `${this.from}_${this.to}`;
+      this.pageOffset = 0;
+      if (choice !== 'custom') writePref('range', choice);
+    } catch {
+      this.failed = true;
+    } finally {
+      this.loading = false;
+      m.redraw();
+    }
+  }
+
+  validDates() {
+    const span = Date.parse(this.to) - Date.parse(this.from);
+    return (
+      /^\d{4}-\d{2}-\d{2}$/.test(this.from) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(this.to) &&
+      this.from >= '0001-01-01' &&
+      Number.isFinite(span) &&
+      isoDay(Date.parse(this.from)) === this.from &&
+      isoDay(Date.parse(this.to)) === this.to &&
+      this.to <= yesterday() &&
+      span >= 0 &&
+      span <= 365 * DAY
+    );
+  }
+
+  dateControls() {
+    const field = (name: 'from' | 'to') =>
+      m('label', [
+        trans(name),
+        m('input.FormControl', {
+          type: 'date',
+          value: this[name],
+          max: yesterday(),
+          oninput: (e: InputEvent) => {
+            this[name] = (e.target as HTMLInputElement).value;
+          },
+          onkeydown: (e: KeyboardEvent) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (this.validDates()) this.loadRange('custom');
+            }
+          },
+        }),
+      ]);
+    return m('.BirdseyeDashboard-dates', [
+      field('from'),
+      field('to'),
+      m('button.Button.Button--primary', { type: 'button', disabled: !this.validDates(), onclick: () => this.loadRange('custom') }, trans('apply')),
+      !this.validDates() ? m('span.helpText', { role: 'alert' }, trans('invalid_dates')) : null,
+    ]);
+  }
+
   view() {
     if (this.loading) {
       return m('.BirdseyeDashboard', m(LoadingIndicator));
     }
 
     const block = this.ranges?.[this.range];
-
-    if (!block) {
-      return m('.BirdseyeDashboard', [this.syncNotice(), m('p.helpText', trans('no_data'))]);
-    }
-
-    const t = block.totals;
 
     return m('.BirdseyeDashboard', [
       this.syncNotice(),
@@ -291,27 +355,44 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
             )
           ),
           m(
-            '.BirdseyeDashboard-ranges',
-            RANGES.map((r) =>
-              m(
-                'button.Button.Button--size-sm',
-                {
-                  type: 'button',
-                  className: this.range === r ? 'Button--primary' : '',
-                  onclick: () => writePref('range', (this.range = r)),
-                },
-                trans(r === '7d' ? 'range_7d' : 'range_30d')
-              )
-            )
+            'select.FormControl',
+            {
+              'aria-label': transText('date_range'),
+              value: this.selection,
+              onchange: (e: Event) => {
+                const choice = (e.target as HTMLSelectElement).value as RangeKey | 'custom';
+                if (choice === 'custom') {
+                  this.selection = choice;
+                  this.failed = false;
+                } else this.loadRange(choice);
+              },
+            },
+            [...RANGES, 'custom'].map((r) => m('option', { value: r }, trans('range_' + r)))
           ),
-          m('button.Button.Button--size-sm.BirdseyeDashboard-exportAll', { type: 'button', onclick: () => this.exportAll() }, [
-            m('i.fas.fa-download'),
-            ' ',
-            trans('export_all'),
-          ]),
+          m(
+            'button.Button.Button--size-sm.BirdseyeDashboard-exportAll',
+            { type: 'button', disabled: !block || this.failed, onclick: () => this.exportAll() },
+            [m('i.fas.fa-download'), ' ', trans('export_all')]
+          ),
         ]),
       ]),
 
+      this.selection === 'custom' ? this.dateControls() : null,
+      this.failed
+        ? m('p', { role: 'alert' }, [
+            trans('load_failed'),
+            ' ',
+            m('button.Button', { type: 'button', onclick: () => this.loadRange(this.selection) }, trans('retry')),
+          ])
+        : block
+          ? this.report(block)
+          : null,
+    ]);
+  }
+
+  report(block: RangeBlock) {
+    const t = block.totals;
+    return m('.BirdseyeDashboard-report', [
       m('.BirdseyeDashboard-tiles', [
         this.tile(trans('visitors'), String(t.visits)),
         this.tile(trans('pageviews'), String(t.pageviews)),
@@ -326,7 +407,7 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
       this.chart(block),
 
       m('.BirdseyeDashboard-lists', [
-        this.card('pages', trans('top_pages'), block.pages, (l) => l || '/', 'views'),
+        this.pagesCard(block),
         this.card('discussions', trans('top_discussions'), block.discussions, (l) => l, 'views'),
         block.tags === null ? null : this.card('tags', trans('tags'), block.tags, (l) => l, 'views'),
         this.card('unanswered', trans('unanswered'), this.unanswered, (l) => l, 'views', trans('unanswered_note')),
@@ -453,23 +534,85 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
     return m('.BirdseyeDashboard-tile', [m('.BirdseyeDashboard-tileLabel', label), m('.BirdseyeDashboard-tileValue', value)]);
   }
 
+  pagesCard(block: RangeBlock) {
+    const query = this.pageQuery.trim().toLowerCase();
+    const matches = query ? block.allPages.filter((row) => (row.label || '/').toLowerCase().includes(query)) : block.pages;
+    const offset = this.pageOffset;
+    const step = (delta: number, label: string, disabled: boolean) =>
+      m(
+        'button.Button.Button--size-sm',
+        {
+          type: 'button',
+          disabled,
+          onclick: () => {
+            this.pageOffset += delta;
+          },
+        },
+        trans(label)
+      );
+    return m('.BirdseyeDashboard-card.BirdseyeDashboard-pages', [
+      m('.BirdseyeDashboard-cardTitle', [
+        trans(query ? 'matching_pages' : 'top_pages'),
+        m(
+          'button.Button.Button--size-sm',
+          { type: 'button', disabled: !block.allPages.length, onclick: () => this.exportRows('pages', block.allPages, (l) => l || '/', 'views') },
+          trans('pages_csv')
+        ),
+      ]),
+      m('input.FormControl', {
+        type: 'search',
+        placeholder: transText('search_pages'),
+        'aria-label': transText('search_pages'),
+        value: this.pageQuery,
+        onkeydown: (e: KeyboardEvent) => {
+          if (e.key === 'Enter') e.preventDefault();
+        },
+        oninput: (e: InputEvent) => {
+          this.pageQuery = (e.target as HTMLInputElement).value;
+          this.pageOffset = 0;
+        },
+      }),
+      m('p.helpText', trans('page_coverage')),
+      query && matches.length > 8
+        ? m('.BirdseyeDashboard-pagination', [
+            step(-8, 'previous', offset === 0),
+            `${offset + 1}–${Math.min(offset + 8, matches.length)} / ${matches.length}`,
+            step(8, 'next', offset + 8 >= matches.length),
+          ])
+        : null,
+      query
+        ? this.list('pages', null, matches.slice(offset, offset + 8), (l) => l || '/', 'views')
+        : this.card('pages', null, matches, (l) => l || '/', 'views'),
+    ]);
+  }
+
   chart(block: RangeBlock) {
+    const metric = this.metric;
     const ts = block.timeseries;
-    const max = Math.max(...ts.map((p) => p.visits), 1);
+    const max = Math.max(...ts.map((p) => p[metric]), 1);
 
     return m('.BirdseyeDashboard-card', [
       m('.BirdseyeDashboard-cardTitle', [
-        trans('visitors_per_day'),
+        m(
+          'select.FormControl',
+          {
+            value: metric,
+            'aria-label': transText('daily_metric'),
+            onchange: (e: Event) => writePref('metric', (this.metric = (e.target as HTMLSelectElement).value as Metric)),
+          },
+          METRICS.map((k) => m('option', { value: k }, trans(DAILY_LABELS[k])))
+        ),
         m('span.BirdseyeDashboard-span', ts.length ? `${ts[0].date} – ${ts[ts.length - 1].date}` : ''),
       ]),
       m(
         '.BirdseyeDashboard-chart',
+        { className: ts.length > 45 ? 'is-long' : '' },
         ts.map((p) =>
           // data-label feeds the pure-CSS hover tooltip (instant, styled) —
           // native title tooltips are delayed enough to read as missing.
-          m('.BirdseyeDashboard-chartCol', { 'data-label': `${shortDate(p.date)} · ${p.visits}` }, [
+          m('.BirdseyeDashboard-chartCol', { 'data-label': `${shortDate(p.date)} · ${p[metric]}` }, [
             m('.BirdseyeDashboard-chartBar', {
-              style: { height: `${Math.max(Math.round((p.visits / max) * 100), p.visits ? 2 : 0)}%` },
+              style: { height: `${Math.max(Math.round((p[metric] / max) * 100), p[metric] ? 2 : 0)}%` },
             }),
           ])
         )
@@ -563,6 +706,7 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
   /** A card title with its optional note and, when there is something to
    *  export, a small CSV download control on the right. */
   cardTitleEl(title: Mithril.Children, note: Mithril.Children | null, onExport: (() => void) | null) {
+    if (title === null) return null;
     return m('.BirdseyeDashboard-cardTitle', [
       m('span.BirdseyeDashboard-cardTitleText', title),
       m('.BirdseyeDashboard-cardTitleRight', [
@@ -588,7 +732,7 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
     const csvLabel = key === 'new_members' ? (l: string) => l : labeller;
     const data: unknown[][] = [[transText('col_label'), transText(UNIT_COL[unit])]];
     rows.forEach((r) => data.push([String(csvLabel(r.label)), r.visits]));
-    downloadCsv(`birdseye-${key}-${this.range}.csv`, toCsv(data));
+    downloadCsv(`birdseye-${key}-${this.appliedDates || this.range}.csv`, toCsv(data));
   }
 
   /** Download the whole current range as one CSV: totals, the daily series,
@@ -613,11 +757,13 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
     push(totals, transText('posts'), t.posts);
     push(totals, transText('signups'), t.registrations);
 
-    const perDay = transText('visitors_per_day');
-    block.timeseries.forEach((p) => push(perDay, p.date, p.visits));
+    METRICS.forEach((metric) => {
+      const perDay = transText(DAILY_LABELS[metric]);
+      block.timeseries.forEach((p) => push(perDay, p.date, p[metric]));
+    });
 
     const breakdowns: [string, ListRow[], (l: string) => Mithril.Children][] = [
-      [transText('top_pages'), block.pages, (l) => l || '/'],
+      [transText('all_pages'), block.allPages, (l) => l || '/'],
       [transText('top_discussions'), block.discussions, (l) => l],
       [transText('tags'), block.tags || [], (l) => l],
       [transText('sources'), block.sources, (l) => l || transText('direct')],
@@ -631,7 +777,7 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
 
     breakdowns.forEach(([name, list, labeller]) => list.forEach((r) => push(name, String(labeller(r.label)), r.visits)));
 
-    downloadCsv(`birdseye-report-${this.range}.csv`, toCsv(rows));
+    downloadCsv(`birdseye-report-${this.appliedDates || this.range}.csv`, toCsv(rows));
   }
 
   /** Wrap a row label in a link to the content it describes, when the server
@@ -1218,6 +1364,27 @@ function flattenTrans(v: unknown): string {
   if (Array.isArray(v)) return v.map(flattenTrans).join('');
   if (v && typeof v === 'object') return flattenTrans((v as { children?: unknown }).children);
   return v === undefined || v === null ? '' : String(v);
+}
+
+const DAY = 86400000;
+
+function isoDay(time: number) {
+  return new Date(time).toISOString().slice(0, 10);
+}
+
+function yesterday() {
+  return isoDay(Date.now() - DAY);
+}
+
+function presetDates(choice: 'previous' | '6m' | '12m') {
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  if (choice === 'previous') return { from: isoDay(Date.UTC(year, month - 1, 1)), to: isoDay(Date.UTC(year, month, 0)) };
+  const startMonth = month - (choice === '6m' ? 6 : 12);
+  // Clamp to the last day when the target month is shorter.
+  const last = new Date(Date.UTC(year, startMonth + 1, 0)).getUTCDate();
+  return { from: isoDay(Date.UTC(year, startMonth, Math.min(now.getUTCDate(), last))), to: yesterday() };
 }
 
 function shortDate(iso: string): string {

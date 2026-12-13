@@ -93,6 +93,89 @@ class StatsEndpointTest extends TestCase
         }
 
         $this->assertArrayHasKey('new_members', $data['ranges']['7d']);
+        $this->assertArrayNotHasKey('custom', $data['ranges']);
+    }
+
+    #[Test]
+    public function ranges_include_daily_counts_and_every_retained_page(): void
+    {
+        $from = gmdate('Y-m-d', time() - 3 * 86400);
+        $to = gmdate('Y-m-d', time() - 86400);
+        $rows = [];
+
+        foreach (['visitors' => 3, 'pageviews' => 60, 'posts' => 2, 'registrations' => 1] as $metric => $value) {
+            $rows[] = ['date' => $from, 'metric' => $metric, 'key' => '', 'value' => $value];
+        }
+
+        foreach (range(1, 10) as $i) {
+            foreach (['page', 'search'] as $metric) {
+                $rows[] = ['date' => $from, 'metric' => $metric, 'key' => '/p'.$i, 'value' => $i];
+            }
+        }
+
+        $rows[] = ['date' => $to, 'metric' => 'page', 'key' => '/p1', 'value' => 10];
+        $rows[] = ['date' => $to, 'metric' => 'posts', 'key' => '', 'value' => 4];
+        $rows[] = ['date' => gmdate('Y-m-d', time() - 4 * 86400), 'metric' => 'posts', 'key' => '', 'value' => 5];
+        $this->prepareDatabase(['birdseye_rollups' => $rows]);
+
+        $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1])
+            ->withQueryParams(compact('from', 'to')));
+        $this->assertSame(200, $response->getStatusCode());
+        $ranges = json_decode((string) $response->getBody(), true)['ranges'];
+
+        foreach (['7d' => 7, '30d' => 30, 'custom' => 3] as $key => $days) {
+            $block = $ranges[$key];
+            $series = $block['timeseries'];
+            $this->assertCount($days, $series);
+            $this->assertSame([
+                'date' => $from, 'visits' => 3, 'pageviews' => 60, 'posts' => 2, 'registrations' => 1,
+            ], $series[$days - 3]);
+            $this->assertSame([0, 0, 0, 0], array_slice(array_values($series[$days - 2]), 1));
+            $this->assertSame($to, $series[$days - 1]['date']);
+            $this->assertSame(4, $series[$days - 1]['posts']);
+            $this->assertSame($key === 'custom' ? 6 : 11, $block['totals']['posts']);
+            $this->assertCount(10, $block['allPages']);
+            $this->assertSame(['label' => '/p1', 'visits' => 11, 'url' => '/p1'], $block['allPages'][0]);
+            $this->assertSame(array_slice($block['allPages'], 0, 8), $block['pages']);
+            $this->assertCount(8, $block['searches']);
+        }
+    }
+
+    #[Test]
+    public function accepts_one_day_and_a_full_leap_year(): void
+    {
+        foreach ([1 => '2024-01-01', 366 => '2024-12-31'] as $days => $to) {
+            $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1])
+                ->withQueryParams(['from' => '2024-01-01', 'to' => $to]));
+            $this->assertSame(200, $response->getStatusCode());
+            $block = json_decode((string) $response->getBody(), true)['ranges']['custom'];
+            $this->assertCount($days, $block['timeseries']);
+            $this->assertSame([], $block['allPages']);
+        }
+    }
+
+    #[Test]
+    public function rejects_invalid_dates_after_checking_access(): void
+    {
+        $path = '/api/birdseye/stats';
+        $invalid = ['from' => '2024-01-01'];
+        $this->assertSame(401, $this->send($this->request('GET', $path)->withQueryParams($invalid))->getStatusCode());
+        $member = $this->request('GET', $path, ['authenticatedAs' => 2]);
+        $this->assertSame(403, $this->send($member->withQueryParams($invalid))->getStatusCode());
+
+        foreach ([
+            $invalid,
+            ['to' => '2024-01-01'],
+            ['from' => [], 'to' => '2024-01-01'],
+            ['from' => '2024-2-01', 'to' => '2024-02-02'],
+            ['from' => '2024-02-30', 'to' => '2024-03-02'],
+            ['from' => '2024-03-02', 'to' => '2024-03-01'],
+            ['from' => '2024-01-01', 'to' => '2025-01-01'],
+            ['from' => gmdate('Y-m-d'), 'to' => gmdate('Y-m-d')],
+        ] as $params) {
+            $request = $this->request('GET', $path, ['authenticatedAs' => 1])->withQueryParams($params);
+            $this->assertSame(400, $this->send($request)->getStatusCode());
+        }
     }
 
     /**

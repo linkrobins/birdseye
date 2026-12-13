@@ -19,9 +19,46 @@
     }
   }
 
-  &-ranges {
+  &-header,
+  &-cardTitle {
+    flex-wrap: wrap;
+  }
+
+  select.FormControl,
+  &-dates input.FormControl {
+    width: auto;
+    max-width: 100%;
+  }
+
+  &-dates,
+  &-pagination {
     display: flex;
-    gap: 6px;
+    align-items: flex-end;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+
+    label {
+      margin: 0;
+    }
+  }
+
+  &-pagination {
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+
+  &-pages {
+    input {
+      margin-bottom: 10px;
+    }
+
+    .BirdseyeDashboard-card {
+      padding: 0;
+      border: 0;
+    }
   }
 
   // Header right-hand controls: the bars/pie toggle sits beside the range
@@ -135,6 +172,26 @@
     align-items: flex-end;
     gap: 2px;
     height: 180px;
+
+    &.is-long {
+      overflow-x: auto;
+      padding-top: 10px;
+
+      .BirdseyeDashboard-chartCol {
+        min-width: 6px;
+      }
+
+      .BirdseyeDashboard-chartCol:nth-child(-n+10):hover::after {
+        left: 0;
+        transform: none;
+      }
+
+      .BirdseyeDashboard-chartCol:nth-last-child(-n+10):hover::after {
+        left: auto;
+        right: 0;
+        transform: none;
+      }
+    }
   }
 
   &-chartCol {

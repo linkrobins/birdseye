@@ -56,19 +56,34 @@ class StatsBuilder
     }
 
     /**
+     * @param array{string, string}|null $custom Inclusive UTC dates.
      * @return array{ranges: array<string, mixed>, today: array<string, int>, unanswered: array<int, mixed>, country_lookup: ?string, country_error: ?string, country_credit: bool, sync_behind: ?string, scheduler_running: bool}
      */
-    public function build(User $actor): array
+    public function build(User $actor, ?array $custom = null): array
     {
         [$months, $years] = $this->calendar();
         [$status, $reader] = GeoDatabase::open($this->settings, $this->fallback());
         $lookup = $this->countryLookup($status, $reader !== null);
 
+        $today = new \DateTimeImmutable('today UTC');
+        $yesterday = $today->modify('-1 day')->format('Y-m-d');
+        $ranges = [];
+
+        foreach ([7, 30] as $days) {
+            $from = $today->modify("-{$days} days")->format('Y-m-d');
+            $ranges[$days.'d'] = $this->range($from, $yesterday, $actor);
+
+            if ($custom === [$from, $yesterday]) {
+                $ranges['custom'] = $ranges[$days.'d'];
+            }
+        }
+
+        if ($custom !== null && ! isset($ranges['custom'])) {
+            $ranges['custom'] = $this->range($custom[0], $custom[1], $actor);
+        }
+
         return [
-            'ranges' => [
-                '7d' => $this->range(7, $actor),
-                '30d' => $this->range(30, $actor),
-            ],
+            'ranges' => $ranges,
             'months' => $months,
             'years' => $years,
             'today' => $this->today(),
@@ -274,36 +289,42 @@ class StatsBuilder
     }
 
     /** @return array<string, mixed> */
-    protected function range(int $days, User $actor): array
+    protected function range(string $from, string $to, User $actor): array
     {
-        // Yesterday back — today's rollup doesn't exist until the day closes.
-        $to = gmdate('Y-m-d', strtotime('-1 day'));
-        $from = gmdate('Y-m-d', strtotime("-{$days} days"));
+        // Read the bounded daily rollups once. Aggregate keys in PHP so a
+        // case-insensitive database collation cannot merge distinct paths.
+        $rows = Rollup::query()->whereBetween('date', [$from, $to])->toBase()
+            ->select('date', 'metric', 'key', 'value')->cursor();
 
-        $rows = Rollup::query()
-            ->whereBetween('date', [$from, $to])
-            ->get();
-
-        // Scalars: per-day for the timeseries, summed for totals.
         $daily = [];
         $totals = array_fill_keys(self::SCALARS, 0);
+        $lists = array_fill_keys(array_keys(self::LISTS), []);
 
         foreach ($rows as $row) {
-            if ($row->key === '' && in_array($row->metric, self::SCALARS, true)) {
-                $day = $row->date->format('Y-m-d');
-                $daily[$day][$row->metric] = $row->value;
-                $totals[$row->metric] += $row->value;
+            if ($row->key !== '' && isset($lists[$row->metric])) {
+                $lists[$row->metric][$row->key] = ($lists[$row->metric][$row->key] ?? 0) + (int) $row->value;
             }
+
+            if ($row->key !== '' || !isset($totals[$row->metric])) {
+                continue;
+            }
+
+            $day = substr((string) $row->date, 0, 10);
+            $daily[$day][$row->metric] = (int) $row->value;
+            $totals[$row->metric] += (int) $row->value;
         }
 
         $timeseries = [];
+        $end = strtotime($to.' UTC');
 
-        for ($d = strtotime($from); $d <= strtotime($to); $d += 86400) {
+        for ($d = strtotime($from.' UTC'); $d <= $end; $d += 86400) {
             $day = gmdate('Y-m-d', $d);
             $timeseries[] = [
                 'date' => $day,
                 'visits' => $daily[$day]['visitors'] ?? 0,
                 'pageviews' => $daily[$day]['pageviews'] ?? 0,
+                'posts' => $daily[$day]['posts'] ?? 0,
+                'registrations' => $daily[$day]['registrations'] ?? 0,
             ];
         }
 
@@ -325,38 +346,25 @@ class StatsBuilder
             'timeseries' => $timeseries,
         ];
 
-        // List metrics: sum per key across the range, rank, cap.
-        $discussionSums = [];
-
         foreach (self::LISTS as $metric => [$key, $cap]) {
-            $sums = [];
+            arsort($lists[$metric]);
+            $ranked = $metric === 'page' ? $lists[$metric] : array_slice($lists[$metric], 0, $cap, true);
+            $block[$key] = [];
 
-            foreach ($rows as $row) {
-                if ($row->metric === $metric && $row->key !== '') {
-                    $sums[$row->key] = ($sums[$row->key] ?? 0) + $row->value;
-                }
+            foreach ($ranked as $label => $visits) {
+                $block[$key][] = $this->listRow($metric, (string) $label, $visits);
             }
 
-            arsort($sums);
-
-            if ($metric === 'discussion') {
-                // The tags card needs the full map, not the top 8.
-                $discussionSums = $sums;
+            if ($metric === 'page') {
+                $block['allPages'] = $block[$key];
+                $block[$key] = array_slice($block[$key], 0, $cap);
             }
-
-            $sums = array_slice($sums, 0, $cap, true);
-
-            $block[$key] = array_map(
-                fn ($label, $visits) => $this->listRow($metric, (string) $label, $visits),
-                array_keys($sums),
-                array_values($sums)
-            );
         }
 
         $block['discussions'] = $this->titleDiscussions($block['discussions'], $actor);
         // null (not []) when the tags extension isn't installed, so the
         // frontend can drop the card instead of showing an empty one.
-        $block['tags'] = $this->tagViews($discussionSums);
+        $block['tags'] = $this->tagViews($lists['discussion']);
         $block['new_members'] = $this->newMembers($from, $to);
 
         return $block;
@@ -549,7 +557,7 @@ class StatsBuilder
      * for every viewer — a permission-holding member must not learn a staff
      * area's name from an analytics card.
      *
-     * @param array<int|string, int> $discussionSums full views-per-discussion map for the range
+     * @param array<int|string, int> $discussionSums top views-per-discussion map for the range
      * @return array<int, array{label: string, visits: int}>|null
      */
     protected function tagViews(array $discussionSums): ?array
