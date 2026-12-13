@@ -29,15 +29,15 @@ class StatsEndpointTest extends TestCase
 
         $this->extension('linkrobins-birdseye');
 
-        // The test cache is file-backed and outlives a run; the stats payload
-        // and throttle counters are cached in it.
-        $this->app()->getContainer()->make(Cache::class)->flush();
-
         $this->prepareDatabase([
             'users' => [
                 $this->normalUser(), // id 2, a plain member
             ],
         ]);
+
+        // The test cache is file-backed and outlives a run; the stats payload
+        // and throttle counters are cached in it.
+        $this->app()->getContainer()->make(Cache::class)->flush();
     }
 
     #[Test]
@@ -55,7 +55,8 @@ class StatsEndpointTest extends TestCase
 
         $this->seedEvents('US');
 
-        $this->assertSame($first, $this->payload());
+        $this->assertSame($first, $this->payload(false));
+        $this->assertNotSame($first, $this->payload());
     }
 
     #[Test]
@@ -307,8 +308,14 @@ class StatsEndpointTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private function payload(): array
+    private function payload(bool $fresh = true): array
     {
+        if ($fresh) {
+            // Drop the cached copy so a test that changes the data between
+            // two reads sees the change.
+            $this->app()->getContainer()->make(Cache::class)->flush();
+        }
+
         $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
 
         $this->assertEquals(200, $response->getStatusCode());
