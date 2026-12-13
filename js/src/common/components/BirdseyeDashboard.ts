@@ -2,6 +2,7 @@ import type Mithril from 'mithril';
 import app from 'flarum/common/app';
 import Component from 'flarum/common/Component';
 import LoadingIndicator from 'flarum/common/components/LoadingIndicator';
+import Select from 'flarum/common/components/Select';
 
 // Mithril is the global Flarum exposes, and core's own JSX compiles to these
 // same `m(...)` calls. Deliberately not imported: flarum-webpack-config does
@@ -354,21 +355,19 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
               )
             )
           ),
-          m(
-            'select.FormControl',
-            {
-              'aria-label': transText('date_range'),
-              value: this.selection,
-              onchange: (e: Event) => {
-                const choice = (e.target as HTMLSelectElement).value as RangeKey | 'custom';
-                if (choice === 'custom') {
-                  this.selection = choice;
-                  this.failed = false;
-                } else this.loadRange(choice);
-              },
+          // Core's Select, not a bare <select>: it draws the dropdown caret
+          // that FormControl's appearance:none removes.
+          m(Select, {
+            'aria-label': transText('date_range'),
+            value: this.selection,
+            options: Object.fromEntries([...RANGES, 'custom'].map((r) => [r, transText('range_' + r)])),
+            onchange: (choice: RangeKey | 'custom') => {
+              if (choice === 'custom') {
+                this.selection = choice;
+                this.failed = false;
+              } else this.loadRange(choice);
             },
-            [...RANGES, 'custom'].map((r) => m('option', { value: r }, trans('range_' + r)))
-          ),
+          }),
           m(
             'button.Button.Button--size-sm.BirdseyeDashboard-exportAll',
             { type: 'button', disabled: !block || this.failed, onclick: () => this.exportAll() },
@@ -593,15 +592,12 @@ export default class BirdseyeDashboard extends Component<BirdseyeDashboardAttrs>
 
     return m('.BirdseyeDashboard-card', [
       m('.BirdseyeDashboard-cardTitle', [
-        m(
-          'select.FormControl',
-          {
-            value: metric,
-            'aria-label': transText('daily_metric'),
-            onchange: (e: Event) => writePref('metric', (this.metric = (e.target as HTMLSelectElement).value as Metric)),
-          },
-          METRICS.map((k) => m('option', { value: k }, trans(DAILY_LABELS[k])))
-        ),
+        m(Select, {
+          value: metric,
+          'aria-label': transText('daily_metric'),
+          options: Object.fromEntries(METRICS.map((k) => [k, transText(DAILY_LABELS[k])])),
+          onchange: (value: Metric) => writePref('metric', (this.metric = value)),
+        }),
         m('span.BirdseyeDashboard-span', ts.length ? `${ts[0].date} – ${ts[ts.length - 1].date}` : ''),
       ]),
       m(
