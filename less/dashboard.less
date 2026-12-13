@@ -24,10 +24,17 @@
     flex-wrap: wrap;
   }
 
-  select.FormControl,
+  .Select,
   &-dates input.FormControl {
     width: auto;
     max-width: 100%;
+  }
+
+  // Core's Modal gives every FormControl the page background, which is the
+  // card color here; keep the control color, as core does in Modal-footer.
+  .FormControl:not(:focus) {
+    --form-control-bg: var(--control-bg);
+    --form-control-color: var(--control-color);
   }
 
   &-dates,
