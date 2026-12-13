@@ -34,10 +34,6 @@ class StatsEndpointTest extends TestCase
                 $this->normalUser(), // id 2, a plain member
             ],
         ]);
-
-        // The test cache is file-backed and outlives a run; the stats payload
-        // and throttle counters are cached in it.
-        $this->app()->getContainer()->make(Cache::class)->flush();
     }
 
     #[Test]
@@ -62,6 +58,11 @@ class StatsEndpointTest extends TestCase
     #[Test]
     public function the_stats_endpoint_is_throttled_per_address(): void
     {
+        // The cache is file-backed and outlives a run: start the window clean.
+        $window = \LinkRobins\Birdseye\Api\StatsThrottle::WINDOW;
+        $this->app()->getContainer()->make(Cache::class)
+            ->forget('linkrobins-birdseye.stats-throttle:127.0.0.1:' . intdiv(time(), $window));
+
         $last = null;
         for ($i = 0; $i <= \LinkRobins\Birdseye\Api\StatsThrottle::LIMIT; $i++) {
             $last = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
