@@ -313,7 +313,8 @@ class StatsEndpointTest extends TestCase
         if ($fresh) {
             // Drop the cached copy so a test that changes the data between
             // two reads sees the change.
-            $this->app()->getContainer()->make(Cache::class)->flush();
+            $this->app()->getContainer()->make(Cache::class)
+                ->forget('linkrobins-birdseye.stats.1.' . md5(''));
         }
 
         $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
