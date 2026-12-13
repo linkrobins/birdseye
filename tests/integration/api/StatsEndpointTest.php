@@ -45,6 +45,33 @@ class StatsEndpointTest extends TestCase
     }
 
     #[Test]
+    public function a_repeat_request_inside_the_window_is_served_from_the_cache(): void
+    {
+        $first = $this->payload();
+
+        $this->seedEvents('US');
+
+        $this->assertSame($first, $this->payload(false));
+        $this->assertNotSame($first, $this->payload());
+    }
+
+    #[Test]
+    public function the_stats_endpoint_is_throttled_per_address(): void
+    {
+        // The cache is file-backed and outlives a run: start the window clean.
+        $window = \LinkRobins\Birdseye\Api\StatsThrottle::WINDOW;
+        $this->app()->getContainer()->make(Cache::class)
+            ->forget('linkrobins-birdseye.stats-throttle:127.0.0.1:' . intdiv(time(), $window));
+
+        $last = null;
+        for ($i = 0; $i <= \LinkRobins\Birdseye\Api\StatsThrottle::LIMIT; $i++) {
+            $last = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
+        }
+
+        $this->assertEquals(429, $last->getStatusCode());
+    }
+
+    #[Test]
     public function members_without_the_permission_are_forbidden(): void
     {
         $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 2]));
@@ -282,8 +309,15 @@ class StatsEndpointTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private function payload(): array
+    private function payload(bool $fresh = true): array
     {
+        if ($fresh) {
+            // Drop the cached copy so a test that changes the data between
+            // two reads sees the change.
+            $this->app()->getContainer()->make(Cache::class)
+                ->forget('linkrobins-birdseye.stats.1.' . md5(''));
+        }
+
         $response = $this->send($this->request('GET', '/api/birdseye/stats', ['authenticatedAs' => 1]));
 
         $this->assertEquals(200, $response->getStatusCode());

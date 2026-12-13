@@ -6,6 +6,7 @@ use Flarum\Post\Event\Posted;
 use Flarum\User\Event\Registered;
 use LinkRobins\Birdseye\Api\ForumFields;
 use LinkRobins\Birdseye\Api\StatsHandler;
+use LinkRobins\Birdseye\Api\StatsThrottle;
 use LinkRobins\Birdseye\Api\WorldMapHandler;
 use LinkRobins\Birdseye\Capture\ApiCaptureMiddleware;
 use LinkRobins\Birdseye\Capture\ForumCaptureMiddleware;
@@ -44,6 +45,10 @@ return [
     (new Extend\Routes('api'))
         ->get('/birdseye/stats', 'birdseye.stats', StatsHandler::class)
         ->get('/birdseye/world-map', 'birdseye.world-map', WorldMapHandler::class),
+
+    // A per-address request budget for the stats endpoint.
+    (new Extend\ThrottleApi())
+        ->set('linkrobins-birdseye-stats', StatsThrottle::class),
 
     new Extend\Locales(__DIR__ . '/locale'),
 
