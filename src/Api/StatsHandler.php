@@ -3,6 +3,7 @@
 namespace LinkRobins\Birdseye\Api;
 
 use Flarum\Http\RequestUtil;
+use Illuminate\Contracts\Cache\Repository as Cache;
 use Laminas\Diactoros\Response\JsonResponse;
 use LinkRobins\Birdseye\Permissions;
 use LinkRobins\Birdseye\Stats\StatsBuilder;
@@ -18,9 +19,13 @@ use Psr\Http\Server\RequestHandlerInterface;
 class StatsHandler implements RequestHandlerInterface
 {
     public function __construct(
-        protected StatsBuilder $stats
+        protected StatsBuilder $stats,
+        protected Cache $cache
     ) {
     }
+
+    /** How long a computed payload is reused, in seconds. */
+    public const CACHE_TTL = 60;
 
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
@@ -47,7 +52,18 @@ class StatsHandler implements RequestHandlerInterface
 
         // The actor scopes what titles the payload may name (discussions,
         // restricted-tag filtering) — see StatsBuilder.
-        return new JsonResponse($this->stats->build($actor, $custom));
+        // The payload is built from the actor's view, so it is cached per
+        // actor and per date range; a repeat request inside the window reads
+        // the stored copy instead of re-running the aggregate queries.
+        $key = 'linkrobins-birdseye.stats.' . $actor->id . '.' . ($custom ? implode('_', $custom) : 'default');
+
+        $payload = $this->cache->remember(
+            $key,
+            self::CACHE_TTL,
+            fn () => $this->stats->build($actor, $custom)
+        );
+
+        return new JsonResponse($payload);
     }
 
     private function date(mixed $value): ?\DateTimeImmutable
