@@ -53,9 +53,9 @@ class StatsHandler implements RequestHandlerInterface
         // The actor scopes what titles the payload may name (discussions,
         // restricted-tag filtering) — see StatsBuilder.
         // The payload is built from the actor's view, so it is cached per
-        // actor and per date range; a repeat request inside the window reads
+        // actor and per query string; a repeat request inside the window reads
         // the stored copy instead of re-running the aggregate queries.
-        $key = 'linkrobins-birdseye.stats.' . $actor->id . '.' . ($custom ? implode('_', $custom) : 'default');
+        $key = 'linkrobins-birdseye.stats.' . $actor->id . '.' . md5(http_build_query($request->getQueryParams()));
 
         $payload = $this->cache->remember(
             $key,
